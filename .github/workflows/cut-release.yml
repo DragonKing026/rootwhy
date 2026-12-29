@@ -1,0 +1,51 @@
+---
+# One-click release, started by the maintainer: Actions -> cut-release -> Run workflow (branch main).
+# Runs the tests, tags the commit with the version from the manifest and starts release.yml on that tag.
+# Bump the version on main first. (A tag pushed by GITHUB_TOKEN starts no workflow, hence the dispatch.)
+name: cut-release
+
+"on":
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cut-release
+  cancel-in-progress: false
+
+jobs:
+  test:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/test.yml  # zizmor: ignore[self-repository]
+
+  tag:
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # to create the tag
+      actions: write # to start release.yml
+    steps:
+      # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Tag the version and start the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::bad version: $version" >&2
+            exit 1
+          fi
+          tag="v$version"
+          if gh api "repos/$GH_REPO/git/ref/tags/$tag" > /dev/null 2>&1; then
+            echo "::error::$tag already exists: bump the version on main first" >&2
+            exit 1
+          fi
+          gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" > /dev/null
+          gh workflow run release.yml --ref "$tag"
+          echo "Tagged $tag and started release.yml." >> "$GITHUB_STEP_SUMMARY"
