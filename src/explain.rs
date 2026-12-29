@@ -121,7 +121,10 @@ pub fn explain(tokens: &mut [Token], cwd: Option<&str>, use_system: bool) {
                 let v = if matches!(t.option.as_str(), "-g" | "--group") { format!(":{}", t.arg) } else { t.arg.clone() };
                 t.notes.extend(owner_warning(&v));
             }
-            Kind::Path if use_system => t.notes.extend(path_warnings(&t.arg, cwd, t.role)),
+            // a destination or a script counts also without a slash in its name
+            _ if use_system && (t.kind == Kind::Path || matches!(t.role, Role::Destination | Role::Script)) => {
+                t.notes.extend(path_warnings(&t.arg, cwd, t.role))
+            }
             _ => {}
         }
     }
@@ -152,6 +155,25 @@ mod tests {
         assert_eq!(toks[1].notes, ["-l  long format", "-a  all files"]);
         assert!(toks[2].notes.is_empty()); // the system knows nothing -> no tooltip
         assert_eq!(tooltip_markup(&toks[2]), "");
+    }
+
+    #[test]
+    fn script_and_destination_without_a_slash_are_checked() {
+        set_lang(Lang::En);
+        let dir = std::env::temp_dir().join(format!("rootwhy-bare-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("run.sh"), "x").unwrap();
+        for (argv, part, warning) in
+            [(v(&["bash", "run.sh"]), 1, "could be changed"), (v(&["cp", "other", "run.sh"]), 2, "will be replaced")]
+        {
+            let mut toks = tokenize(&argv, None);
+            explain(&mut toks, dir.to_str(), true);
+            // as root (owner of the temporary file) only the sticky /tmp decides, so the script check needs a user
+            if part == 2 || unsafe { libc::getuid() } != 0 {
+                assert!(toks[part].notes.iter().any(|n| n.contains(warning)), "{:?}", toks[part].notes);
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

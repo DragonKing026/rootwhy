@@ -53,8 +53,9 @@ Kod wyjścia: kod polecenia, `130` po anulowaniu, `2` przy złym użyciu. Po bł
 ### Dla agentów AI — wtyczka Claude Code
 
 Repozytorium jest też wtyczką Claude Code: **skill**, który mówi agentowi, kiedy i jak używać rootwhy, oraz **hook**,
-który zatrzymuje `sudo`, `pkexec`, `doas`, `run0` i `su` wywołane wprost i odsyła do rootwhy. Hookiem jest sam
-program: uruchamia `rootwhy hook`.
+który zatrzymuje `sudo`, `sudoedit`, `pkexec`, `doas`, `run0` i `su` wywołane wprost i odsyła do rootwhy - także
+wewnątrz `$(…)`, `bash -lc "…"`, `eval` albo heredoca podanego powłoce. Polecenie, którego nie umie rozebrać, jest
+zatrzymywane, gdy zawiera jedną z tych nazw. Hookiem jest sam program: uruchamia `rootwhy hook`.
 
 ```text
 /plugin marketplace add DragonKing026/rootwhy
@@ -83,14 +84,18 @@ wprost. Uprzedź użytkownika, że pojawi się okienko z hasłem. Kod 130 = anul
   np. `$'\u202e'`.
 - **Czysty proces okienka.** Okienko to osobny program (`rootwhy-gtk`, szukany tylko obok samego `rootwhy`)
   z wyczyszczonym środowiskiem, które zachowuje tylko zmienne ekranu, sesji i języka: `GIO_EXTRA_MODULES`, `GTK_*`,
-  `QT_PLUGIN_PATH`, `LD_*` itp. nie wczytają obcego kodu do procesu z hasłem.
+  `QT_PLUGIN_PATH`, `LD_*` itp. nie wczytają obcego kodu do procesu z hasłem. Gdy
+  czeka na hasło, jest zamknięty dla innych Twoich programów (`/proc/PID/mem`, `/proc/PID/fd`) i nigdy nie zapisuje
+  zrzutu pamięci; `zenity` i `kdialog` nie mają tej ochrony.
 - **Nic nie działa przed zgodą.** Opisy pochodzą tylko z `man` (nie uruchamia polecenia — `--help` nigdy nie jest
   wywoływane), a ostrzeżenia ze `stat` ścieżek.
-- **Proszący nie wpisze nic do dymków.** Od proszącego pochodzi tylko powód. Nieuczciwy proszący może skłamać
-  w powodzie — zatwierdzasz samo polecenie.
+- **Proszący nie wpisze nic do dymków.** Od proszącego pochodzi tylko powód: jeden wiersz, najwyżej
+  300 znaków, bez znaków sterujących. Katalog roboczy i programy wywołujące są odczytywane z systemu. Nieuczciwy
+  proszący może skłamać w powodzie — zatwierdzasz samo polecenie.
 - **Program pokazany z nazwy** (`ls`) tylko wtedy, gdy `sudo` znajdzie po tej nazwie ten sam plik i jest on bezpieczny;
   inaczej pełna ścieżka i ostrzeżenie.
-- **Dziennik bez haseł:** data, powód, polecenie i kod wyjścia, po jednym wierszu, zapisany przed otwarciem okienka.
+- **Dziennik bez haseł:** data, powód, polecenie i kod wyjścia, po jednym wierszu, zapisany przed otwarciem okienka;
+  nowe pliki dziennika możesz czytać tylko Ty.
 
 Ograniczenia: `rootwhy` nie wie, co zrobi skrypt po uruchomieniu — tylko jaki to plik i kto może go zmienić (ostrzega,
 gdy program lub skrypt nie należy do roota albo inni mogą go zmieniać). Reguły `sudo` bez hasła (`NOPASSWD`) i metody
