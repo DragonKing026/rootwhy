@@ -1,10 +1,12 @@
 ---
-# One-click release, started by the maintainer: Actions -> cut-release -> Run workflow (branch main).
+# Automatic release: a push to main whose version has no tag yet is released (or: Run workflow on main).
 # Runs the tests, tags the commit with the version from the manifest and starts release.yml on that tag.
-# Bump the version on main first. (A tag pushed by GITHUB_TOKEN starts no workflow, hence the dispatch.)
+# Merging a version bump into main therefore publishes that version; other pushes do nothing. (A tag pushed by GITHUB_TOKEN starts no workflow, hence the dispatch.)
 name: cut-release
 
 "on":
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -15,8 +17,37 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  test:
+  version:
     if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      release: ${{ steps.check.outputs.release }}
+    steps:
+      # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Is this version still without a tag
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          # Lists the tags with this prefix (an empty list, not an error, when there is none).
+          found="$(gh api "repos/$GH_REPO/git/matching-refs/tags/$tag" \
+            --jq "[.[] | select(.ref == \"refs/tags/$tag\")] | length")"
+          if [ "$found" = 0 ]; then
+            echo "release=true" >> "$GITHUB_OUTPUT"
+            echo "Releasing $tag." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "$tag already exists - nothing to release." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  test:
+    needs: version
+    if: needs.version.outputs.release == 'true'
     uses: ./.github/workflows/test.yml  # zizmor: ignore[self-repository]
 
   tag:
