@@ -4,7 +4,7 @@
 //! 0 password, 1 cancelled, anything else (2 = GTK cannot open a display, a dynamic-linker failure…) = unavailable,
 //! and the kdialog / zenity fallback is used.
 
-use crate::command::{esc, layout, line_text, tokenize, tooltip_markup, Token};
+use crate::command::{esc, layout, line_text, tokenize, tooltip_markup, visible, Token};
 use crate::explain::explain;
 use crate::i18n::{tr, tr_with};
 use crate::man::man_info;
@@ -126,7 +126,7 @@ pub fn build_dialog_data(req: &Request) -> DialogData {
         .collect();
     let mut meta = Vec::new();
     if !req.cwd.is_empty() {
-        meta.push(tr_with("Working directory: {d}", &[("d", &req.cwd)]));
+        meta.push(tr_with("Working directory: {d}", &[("d", &visible(&req.cwd))]));
     }
     if !req.caller.is_empty() {
         meta.push(tr_with("Requested via: {c} (the programs the request came through)", &[("c", &req.caller)]));
@@ -230,6 +230,16 @@ fn run_helper(req: &Request) -> Result<Option<Zeroizing<Vec<u8>>>, DialogError> 
     }
 }
 
+/// kdialog reads backslash escapes in the text and shows it as rich text.
+fn kdialog_text(s: &str) -> String {
+    esc(s).replace('\\', "&#92;")
+}
+
+/// zenity --entry reads backslash escapes and takes `_` as a mnemonic; the text is not markup.
+fn zenity_text(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('_', "__")
+}
+
 /// kdialog / zenity: no colours or hover, but the same reason and the command split into lines.
 pub fn fallback_dialog(req: &Request) -> Result<Option<Zeroizing<Vec<u8>>>, DialogError> {
     let tokens = tokenize(&req.argv, None);
@@ -243,20 +253,20 @@ pub fn fallback_dialog(req: &Request) -> Result<Option<Zeroizing<Vec<u8>>>, Dial
     let retry = retry_text(req);
     let title = dialog_title();
     let cmd: Vec<String> = if let Some(kdialog) = which("kdialog", SECURE_PATH) {
-        let body = lines.iter().map(|x| esc(x).replace("  ", "&nbsp;&nbsp;")).collect::<Vec<_>>().join("<br>");
+        let body = lines.iter().map(|x| kdialog_text(x).replace("  ", "&nbsp;&nbsp;")).collect::<Vec<_>>().join("<br>");
         let text = format!(
             "{}<p>{}</p><p><code>{}</code></p>",
-            if retry.is_empty() { String::new() } else { format!("<p><b>{}</b></p>", esc(&retry)) },
-            esc(&req.reason),
+            if retry.is_empty() { String::new() } else { format!("<p><b>{}</b></p>", kdialog_text(&retry)) },
+            kdialog_text(&req.reason),
             body
         );
         vec![kdialog, "--title".into(), title, "--password".into(), text]
     } else if let Some(zenity) = which("zenity", SECURE_PATH) {
         let text = format!(
-            "{}{}\n\n<tt>{}</tt>",
-            if retry.is_empty() { String::new() } else { format!("<b>{}</b>\n\n", esc(&retry)) },
-            esc(&req.reason),
-            lines.iter().map(|x| esc(x)).collect::<Vec<_>>().join("\n")
+            "{}{}\n\n{}",
+            if retry.is_empty() { String::new() } else { format!("{}\n\n", zenity_text(&retry)) },
+            zenity_text(&req.reason),
+            lines.iter().map(|x| zenity_text(x)).collect::<Vec<_>>().join("\n")
         );
         vec![
             zenity,
@@ -359,7 +369,9 @@ mod tests {
         .map(|(k, v)| (k.to_string(), v.to_string()));
         // also in the real environment of this process: env_clear must drop what the child would inherit
         std::env::set_var("QT_PLUGIN_PATH", "/tmp/inherited");
-        let got = run_fallback(&[fake.to_string_lossy().into_owned()], vars).unwrap().unwrap();
+        // through sh: executing a file this process has just written can fail with ETXTBSY, when another test's child
+        // still holds the descriptor
+        let got = run_fallback(&["/bin/sh".into(), fake.to_string_lossy().into_owned()], vars).unwrap().unwrap();
         assert_eq!(&got[..], b"secret");
         let env = std::fs::read_to_string(&dump).unwrap();
         for bad in ["GTK_MODULES", "GIO_EXTRA_MODULES", "QT_PLUGIN_PATH", "LD_PRELOAD"] {
@@ -367,6 +379,12 @@ mod tests {
         }
         assert!(env.contains("DISPLAY=:0") && env.contains(&format!("PATH={SECURE_PATH}")), "{env}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn fallback_text_shows_the_command_unchanged() {
+        assert_eq!(zenity_text(r"a_b\074<x>&"), r"a__b\\074<x>&");
+        assert_eq!(kdialog_text(r"a_b\n<x>&"), "a_b&#92;n&lt;x&gt;&amp;");
     }
 
     #[test]

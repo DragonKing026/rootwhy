@@ -9,6 +9,7 @@ use gtk4::prelude::*;
 use gtk4::{gdk, glib, pango};
 use rootwhy_core::dialog::{DialogData, EXIT_CANCELLED, EXIT_NO_GTK};
 use rootwhy_core::modes::write_fd;
+use rootwhy_core::util::protect_process_memory;
 use std::cell::RefCell;
 use std::io::Read;
 use std::process::ExitCode;
@@ -274,6 +275,9 @@ fn main() -> ExitCode {
         });
     }
 
+    // before the first key press can be handled; not earlier, because desktop portals look at /proc/PID of the program
+    // while GTK reads its settings
+    protect_process_memory();
     main_loop.run();
 
     let password = result.borrow_mut().take();

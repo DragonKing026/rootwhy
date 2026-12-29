@@ -5,7 +5,7 @@ description: Use when a command needs root (sudo, pkexec, doas, su) — installi
 
 # Root commands through rootwhy
 
-Never call `sudo`, `pkexec`, `doas`, `run0` or `su` directly — the user could not see why, and a hook stops it.
+Never call `sudo`, `sudoedit`, `pkexec`, `doas`, `run0` or `su` directly — the user could not see why, and a hook stops it.
 Run the command through **rootwhy**: the user gets a dialog with your reason, the command split into coloured parts
 and, on hover, what each part does (from the system's man pages), and types the password there. You never see it.
 

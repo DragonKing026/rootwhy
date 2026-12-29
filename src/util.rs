@@ -9,6 +9,16 @@ use std::path::{Component, Path, PathBuf};
 
 pub const SECURE_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"; // sudo's default secure_path
 
+/// Keep other programs of this user away from the memory (and `/proc/PID/fd`) of a process that holds the password,
+/// and never write it to a core dump. Best effort: `exec` resets the flag, so every program calls this itself.
+pub fn protect_process_memory() {
+    let no_core = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    unsafe {
+        libc::prctl(libc::PR_SET_DUMPABLE, 0 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong);
+        libc::setrlimit(libc::RLIMIT_CORE, &no_core);
+    }
+}
+
 /// Python's `str.isspace` for one character.
 pub fn py_isspace(c: char) -> bool {
     c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)

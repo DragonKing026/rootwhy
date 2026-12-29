@@ -4,10 +4,10 @@
 //! The password goes from the dialog straight to sudo; the caller (e.g. an AI agent) never sees it.
 
 use crate::cli::{parse_args, REASON_MAX, REASON_MIN};
-use crate::command::shell_quote;
+use crate::command::{shell_quote, visible};
 use crate::dialog::{safe_environ, sanitize_process_env, show_dialog, DialogError, Request};
 use crate::i18n::{tr, tr_with};
-use crate::util::{basename, getcwd, home_dir, normpath, realpath, which, which_env, SECURE_PATH};
+use crate::util::{basename, getcwd, home_dir, normpath, protect_process_memory, realpath, which, which_env, SECURE_PATH};
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -65,14 +65,20 @@ pub fn sudo_parent_command(pid: u32) -> Option<Vec<String>> {
     parse_sudo_cmdline(&fs::read(proc.join("cmdline")).ok()?)
 }
 
+/// Name and parent PID of a process.
+fn process_name_and_parent(pid: u32) -> Option<(String, u32)> {
+    let stat = String::from_utf8_lossy(&fs::read(format!("/proc/{pid}/stat")).ok()?).into_owned();
+    let (a, b) = (stat.find('(')?, stat.rfind(')')?);
+    let ppid = stat.get(b + 2..)?.split_whitespace().nth(1)?.parse().ok()?;
+    Some((stat.get(a + 1..b)?.to_string(), ppid))
+}
+
 /// The programs the request came through, outermost first (at most `depth` levels).
 pub fn caller_chain(mut pid: u32, depth: usize) -> String {
     let mut names: Vec<String> = Vec::new();
     for _ in 0..depth {
-        let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else { break };
-        let (Some(a), Some(b)) = (stat.find('('), stat.rfind(')')) else { break };
-        names.push(stat[a + 1..b].to_string());
-        let Some(ppid) = stat[b + 2..].split_whitespace().nth(1).and_then(|x| x.parse::<u32>().ok()) else { break };
+        let Some((name, ppid)) = process_name_and_parent(pid) else { break };
+        names.push(visible(&name));
         pid = ppid;
         if pid <= 1 {
             break;
@@ -80,6 +86,32 @@ pub fn caller_chain(mut pid: u32, depth: usize) -> String {
     }
     names.reverse();
     names.join(" → ")
+}
+
+/// The programs that led to this sudo process, read from /proc; the rootwhy that started it is left out.
+fn callers_of_sudo(sudo_pid: u32) -> String {
+    let Some((_, mut pid)) = process_name_and_parent(sudo_pid) else { return String::new() };
+    let exe = |p: &str| fs::read_link(format!("/proc/{p}/exe")).ok();
+    if exe(&pid.to_string()).is_some_and(|e| Some(e) == exe("self")) {
+        pid = process_name_and_parent(pid).map_or(0, |(_, parent)| parent);
+    }
+    if pid <= 1 {
+        return String::new();
+    }
+    caller_chain(pid, 3)
+}
+
+/// What the dialog shows in askpass mode. sudo passes the requester's environment on, so only the reason is taken
+/// from it — cleaned and limited like in main mode; directory and callers come from the system.
+fn askpass_request(reason: &str, argv: Vec<String>, attempt: u32, sudo_pid: u32) -> Request {
+    Request {
+        reason: clean(reason).chars().take(REASON_MAX).collect(),
+        argv,
+        attempt,
+        cwd: getcwd(), // sudo starts askpass in its own working directory
+        caller: callers_of_sudo(sudo_pid),
+        ..Default::default()
+    }
 }
 
 fn state_write(path: &str, text: &str) {
@@ -109,6 +141,7 @@ pub fn askpass_mode() -> i32 {
         eprintln!("{}", tr("rootwhy: askpass mode is only for sudo -A"));
         return 1;
     };
+    protect_process_memory();
     // every child from here on (man, zenity, kdialog, the helper) inherits only safe variables; nothing else runs yet
     sanitize_process_env();
     let env: std::collections::HashMap<String, String> = safe_environ(std::env::vars()).into_iter().collect();
@@ -131,14 +164,7 @@ pub fn askpass_mode() -> i32 {
         state_write(&state, &attempt.to_string());
     }
     // the command shown is the one sudo will run (its own cmdline); the reason is the requester's claim
-    let req = Request {
-        reason: get("ROOTWHY_REASON"),
-        argv,
-        attempt,
-        cwd: get("ROOTWHY_CWD"),
-        caller: get("ROOTWHY_CALLER"),
-        ..Default::default()
-    };
+    let req = askpass_request(&get("ROOTWHY_REASON"), argv, attempt, ppid);
     match show_dialog(&req) {
         Ok(Some(password)) => {
             // the password is written as it was typed, followed by the newline sudo expects — in one buffer straight
@@ -172,9 +198,11 @@ pub fn askpass_mode() -> i32 {
     }
 }
 
-/// Collapse control characters to spaces and trim, like the Python `_clean`.
+/// Replace control characters, line separators and bidirectional overrides with spaces and trim.
 pub fn clean(text: &str) -> String {
-    let replaced: String = text.chars().map(|c| if (c as u32) < 0x20 || c as u32 == 0x7f { ' ' } else { c }).collect();
+    let misleading =
+        |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let replaced: String = text.chars().map(|c| if misleading(c) { ' ' } else { c }).collect();
     crate::util::py_strip(&replaced).to_string()
 }
 
@@ -200,7 +228,7 @@ fn log(log_dir: &Path, reason: &str, command: &str, status: &str) {
     let result = (|| -> std::io::Result<()> {
         fs::create_dir_all(log_dir)?;
         let (ym, now) = local_time_parts();
-        let mut f = fs::OpenOptions::new().create(true).append(true).open(log_dir.join(format!("{ym}.log")))?;
+        let mut f = fs::OpenOptions::new().create(true).append(true).mode(0o600).open(log_dir.join(format!("{ym}.log")))?;
         writeln!(f, "{now} | {reason} | {command} | {status}")
     })();
     if let Err(e) = result {
@@ -260,8 +288,8 @@ pub fn main_mode(args: &[String]) -> i32 {
         eprintln!("{}", tr("rootwhy: no graphical session for the dialog"));
         return 2;
     }
-    let caller = caller_chain(unsafe { libc::getppid() } as u32, 3);
     if ns.preview || !ns.screenshot.is_empty() {
+        let caller = caller_chain(unsafe { libc::getppid() } as u32, 3);
         let req =
             Request { reason, argv: ns.command, attempt: 1, cwd: getcwd(), caller, preview: true, screenshot: ns.screenshot };
         return match show_dialog(&req) {
@@ -319,12 +347,7 @@ pub fn main_mode(args: &[String]) -> i32 {
             cmd.env(k, v);
         }
     }
-    cmd.env("ROOTWHY_MODE", "askpass")
-        .env("ROOTWHY_STATE", &state)
-        .env("ROOTWHY_REASON", &reason)
-        .env("ROOTWHY_CWD", getcwd())
-        .env("ROOTWHY_CALLER", &caller)
-        .env("SUDO_ASKPASS", &askpass);
+    cmd.env("ROOTWHY_MODE", "askpass").env("ROOTWHY_STATE", &state).env("ROOTWHY_REASON", &reason).env("SUDO_ASKPASS", &askpass);
     // Ctrl-C goes to sudo (same process group); we wait for it and report 130 instead of leaving the state file behind
     unsafe { libc::signal(libc::SIGINT, ignore_sigint as extern "C" fn(libc::c_int) as libc::sighandler_t) };
     use std::os::unix::process::ExitStatusExt;
@@ -416,6 +439,7 @@ mod tests {
         assert_eq!(files.len(), 1);
         let name = files[0].file_name().unwrap().to_string_lossy().into_owned();
         assert!(regex::Regex::new(r"^\d{6}\.log$").unwrap().is_match(&name), "{name}");
+        assert_eq!(fs::metadata(&files[0]).unwrap().mode() & 0o777, 0o600);
         let text = fs::read_to_string(&files[0]).unwrap();
         let re = regex::Regex::new(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \| reason text \| cmd x \| (start|exit 0)$").unwrap();
         assert_eq!(text.lines().count(), 2);
@@ -434,6 +458,38 @@ mod tests {
     #[test]
     fn clean_reason() {
         assert_eq!(clean("  a\tb\nc \u{7f}"), "a b c");
+        assert_eq!(clean("a\u{202e}b\u{2028}c\u{85}d\u{2066}e"), "a b c d e");
+    }
+
+    #[test]
+    fn askpass_shows_only_the_reason_from_the_environment() {
+        std::env::set_var("ROOTWHY_CWD", "/forged");
+        std::env::set_var("ROOTWHY_CALLER", "forged");
+        let long = format!("Why\n\n{}", "x".repeat(5000));
+        let req = askpass_request(&long, vec!["/bin/true".into()], 1, std::process::id());
+        assert_eq!(req.reason.chars().count(), REASON_MAX);
+        assert!(req.reason.starts_with("Why  x"));
+        assert_eq!(req.cwd, getcwd());
+        assert_eq!(req.caller, callers_of_sudo(std::process::id()));
+        assert!(!req.caller.contains("forged"));
+    }
+
+    #[test]
+    fn protected_process_is_not_dumpable() {
+        // in a child: the flag would also hide this process from the other tests
+        let pid = unsafe { libc::fork() };
+        if pid == 0 {
+            protect_process_memory();
+            let mut lim = libc::rlimit { rlim_cur: 1, rlim_max: 1 };
+            unsafe {
+                libc::getrlimit(libc::RLIMIT_CORE, &mut lim);
+                let dumpable = libc::prctl(libc::PR_GET_DUMPABLE, 0, 0, 0, 0);
+                libc::_exit(i32::from(dumpable != 0 || lim.rlim_cur != 0));
+            }
+        }
+        let mut status = -1;
+        assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+        assert_eq!(status, 0);
     }
 
     #[test]

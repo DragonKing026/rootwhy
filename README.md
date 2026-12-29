@@ -53,8 +53,9 @@ Exit code: the command's own, `130` when cancelled, `2` for usage errors. A wron
 ### For AI agents — Claude Code plugin
 
 The repository is also a Claude Code plugin: a **skill** that tells the agent when and how to use rootwhy, and a
-**hook** that stops `sudo`, `pkexec`, `doas`, `run0` and `su` called directly and points to rootwhy instead. The hook
-is the program itself: it runs `rootwhy hook`.
+**hook** that stops `sudo`, `sudoedit`, `pkexec`, `doas`, `run0` and `su` called directly and points to rootwhy
+instead — also inside `$(…)`, `bash -lc "…"`, `eval` or a heredoc fed to a shell. A command it cannot parse is stopped
+when it mentions one of these names. The hook is the program itself: it runs `rootwhy hook`.
 
 ```text
 /plugin marketplace add DragonKing026/rootwhy
@@ -85,14 +86,18 @@ without asking.
   escapes such as `$'\u202e'`.
 - **Clean dialog process.** The dialog runs as a separate program (`rootwhy-gtk`, found only next to `rootwhy` itself)
   with a cleared environment that keeps only display, session and language variables: `GIO_EXTRA_MODULES`, `GTK_*`,
-  `QT_PLUGIN_PATH`, `LD_*` and the like cannot load foreign code into the process that holds your password.
+  `QT_PLUGIN_PATH`, `LD_*` and the like cannot load foreign code into the process that holds your password. While it
+  waits for the password, that process is closed to your other programs (`/proc/PID/mem`, `/proc/PID/fd`) and never
+  writes a core dump; `zenity` and `kdialog` do not have this protection.
 - **Nothing runs before you agree.** Descriptions come only from `man` / its parsed page (which never executes the
   command — `--help` is never called) and warnings from `stat` of the paths involved.
-- **The requester cannot put words in the tooltips.** Only the reason comes from the requester. A dishonest
-  requester can lie in the reason — the command itself is what you approve.
+- **The requester cannot put words in the tooltips.** Only the reason comes from the requester: one line, at most 300
+  characters, without control characters. The working directory and the calling programs are read from the system. A
+  dishonest requester can lie in the reason — the command itself is what you approve.
 - **The program is shown by name** (`ls`) only when `sudo` would find that very file by that name and it is safe;
   otherwise the full path and a warning.
-- **Log without passwords:** date, reason, command and exit code, one line each, written before the dialog opens.
+- **Log without passwords:** date, reason, command and exit code, one line each, written before the dialog opens; new log
+  files are readable only by you.
 
 Limits: `rootwhy` cannot tell what a script will do when it runs — only what file it is and who can change it (it
 warns when the program or script is not owned by root or is writable by others). Passwordless `sudo` rules

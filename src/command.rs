@@ -114,7 +114,10 @@ impl Token {
 
 /// Zero-width and bidirectional-control characters: printable for Python, invisible (or misleading) on screen.
 fn is_invisible(c: char) -> bool {
-    matches!(c as u32, 0x200B | 0x200C | 0x200D | 0x2060 | 0xFEFF | 0x202A..=0x202E | 0x2066..=0x2069)
+    matches!(c as u32, 0x200B | 0x200C | 0x200D | 0x2060 | 0xFEFF | 0x202A..=0x202E | 0x2066..=0x2069
+        // drawn as nothing although they count as letters, marks or symbols: fillers, joiners, variation selectors
+        | 0x34F | 0x115F | 0x1160 | 0x17B4 | 0x17B5 | 0x180B..=0x180F | 0x2065 | 0x2800 | 0x3164 | 0xFE00..=0xFE0F
+        | 0xFFA0 | 0xE0000..=0xE0FFF)
 }
 
 /// Approximation of Python's `str.isprintable` for one character (no table of unassigned code points).
@@ -155,11 +158,12 @@ pub fn shell_quote(s: &str) -> String {
                 '\n' => out.push_str("\\n"),
                 '\t' => out.push_str("\\t"),
                 c if !is_printable(c) || is_invisible(c) => {
-                    if (c as u32) < 0x100 {
-                        out.push_str(&format!("\\x{:02x}", c as u32));
-                    } else {
-                        out.push_str(&format!("\\u{:04x}", c as u32));
-                    }
+                    // \xHH is one byte in bash, so only for ASCII; \u takes at most four digits
+                    out.push_str(&match c as u32 {
+                        u @ 0..=0x7F => format!("\\x{u:02x}"),
+                        u @ 0x80..=0xFFFF => format!("\\u{u:04x}"),
+                        u => format!("\\U{u:08x}"),
+                    });
                 }
                 c => out.push(c),
             }
@@ -168,6 +172,16 @@ pub fn shell_quote(s: &str) -> String {
         return out;
     }
     format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// Text about the request (a directory, a program name) for the dialog: as it is, or shell-quoted when it has
+/// characters that would be invisible or start a new line.
+pub fn visible(s: &str) -> String {
+    if s.chars().any(|c| !is_printable(c) || is_invisible(c)) {
+        shell_quote(s)
+    } else {
+        s.to_string()
+    }
 }
 
 fn looks_like_path(s: &str) -> bool {
@@ -375,6 +389,18 @@ mod tests {
         assert_eq!(shell_quote("a\u{200b}b"), "$'a\\u200bb'");
         assert_eq!(shell_quote("a\nb"), "$'a\\nb'");
         assert!(shell_quote("evil\u{202e}txt.sh").contains("\\u202e"));
+        for (c, shown) in [
+            ('\u{3164}', "\\u3164"),
+            ('\u{2800}', "\\u2800"),
+            ('\u{fe0f}', "\\ufe0f"),
+            ('\u{85}', "\\u0085"),
+            ('\u{1b}', "\\x1b"),
+            ('\u{e0100}', "\\U000e0100"),
+        ] {
+            assert_eq!(shell_quote(&format!("a{c}")), format!("$'a{shown}'"));
+        }
+        assert_eq!(visible("/home/u/Moje Projekty/zażółć"), "/home/u/Moje Projekty/zażółć");
+        assert_eq!(visible("/a\nb"), "$'/a\\nb'");
     }
 
     #[test]
