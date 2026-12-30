@@ -7,7 +7,9 @@ use crate::cli::{parse_args, REASON_MAX, REASON_MIN};
 use crate::command::{shell_quote, visible};
 use crate::dialog::{safe_environ, sanitize_process_env, show_dialog, DialogError, Request};
 use crate::i18n::{tr, tr_with};
-use crate::util::{basename, getcwd, home_dir, normpath, protect_process_memory, realpath, which, which_env, SECURE_PATH};
+use crate::util::{
+    basename, env_vars, getcwd, home_dir, normpath, protect_process_memory, realpath, which, which_env, SECURE_PATH,
+};
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -144,7 +146,7 @@ pub fn askpass_mode() -> i32 {
     protect_process_memory();
     // every child from here on (man, zenity, kdialog, the helper) inherits only safe variables; nothing else runs yet
     sanitize_process_env();
-    let env: std::collections::HashMap<String, String> = safe_environ(std::env::vars()).into_iter().collect();
+    let env: std::collections::HashMap<String, String> = safe_environ(env_vars()).into_iter().collect();
     let get = |k: &str| env.get(k).cloned().unwrap_or_default();
     let state = get("ROOTWHY_STATE");
     let mut previous = String::new();
@@ -342,8 +344,9 @@ pub fn main_mode(args: &[String]) -> i32 {
     let mut cmd = Command::new(sudo);
     cmd.args(["-k", "-A", "--"]).args(&command);
     cmd.env_clear();
-    for (k, v) in std::env::vars() {
-        if !k.starts_with("ROOTWHY_") && !k.starts_with("SUDO_") {
+    for (k, v) in std::env::vars_os() {
+        let name = k.to_string_lossy();
+        if !name.starts_with("ROOTWHY_") && !name.starts_with("SUDO_") {
             cmd.env(k, v);
         }
     }

@@ -8,7 +8,7 @@ use crate::command::{esc, layout, line_text, tokenize, tooltip_markup, visible, 
 use crate::explain::explain;
 use crate::i18n::{tr, tr_with};
 use crate::man::man_info;
-use crate::util::{basename, which, SECURE_PATH};
+use crate::util::{basename, env_vars, pw_name_and_dir, which, SECURE_PATH};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::io::{Read, Write};
@@ -43,11 +43,16 @@ pub const SAFE_ENV: &[&str] = &[
 ];
 
 /// The environment the dialog (and the helper) runs with: safe variables, LC_*, ROOTWHY_*, and a fixed PATH.
+/// HOME, USER and LOGNAME come from the user database, not from the environment.
 pub fn safe_environ<I: IntoIterator<Item = (String, String)>>(vars: I) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = vars
         .into_iter()
         .filter(|(k, _)| SAFE_ENV.contains(&k.as_str()) || k.starts_with("LC_") || k.starts_with("ROOTWHY_"))
         .collect();
+    if let Some((name, home)) = pw_name_and_dir(unsafe { libc::getuid() }) {
+        out.retain(|(k, _)| !matches!(k.as_str(), "HOME" | "USER" | "LOGNAME"));
+        out.extend([("HOME".into(), home), ("USER".into(), name.clone()), ("LOGNAME".into(), name)]);
+    }
     out.push(("PATH".into(), SECURE_PATH.into()));
     out
 }
@@ -180,25 +185,21 @@ pub fn read_secret<R: Read>(r: &mut R) -> Zeroizing<Vec<u8>> {
     buf
 }
 
-/// Keys of the variables `safe_environ` would drop.
-pub fn unsafe_env_keys<I: IntoIterator<Item = String>>(keys: I) -> Vec<String> {
-    keys.into_iter().filter(|k| !(SAFE_ENV.contains(&k.as_str()) || k.starts_with("LC_") || k.starts_with("ROOTWHY_"))).collect()
-}
-
 /// Make the environment of this whole process safe (askpass mode), so that no child — man, zenity, kdialog,
 /// the helper — gets a variable that loads foreign code (like Python's `_safe_environ`).
 /// Called first thing in askpass mode, while the process has a single thread: `remove_var`/`set_var` are
 /// not safe next to other threads (they are `unsafe` fns from edition 2024 on).
 pub fn sanitize_process_env() {
-    for k in unsafe_env_keys(std::env::vars_os().filter_map(|(k, _)| k.into_string().ok())) {
-        std::env::remove_var(k);
+    let safe: std::collections::HashMap<String, String> = safe_environ(env_vars()).into_iter().collect();
+    for (k, _) in std::env::vars_os() {
+        // also names and values that are not valid UTF-8: `env_vars` skips them
+        if !k.to_str().is_some_and(|k| safe.contains_key(k)) {
+            std::env::remove_var(k);
+        }
     }
-    // names that are not valid UTF-8 are never in the safe list either
-    let bad: Vec<_> = std::env::vars_os().filter(|(k, _)| k.to_str().is_none()).map(|(k, _)| k).collect();
-    for k in bad {
-        std::env::remove_var(k);
+    for (k, v) in safe {
+        std::env::set_var(k, v);
     }
-    std::env::set_var("PATH", SECURE_PATH);
 }
 
 /// Run the GTK helper. Ok(Some(password)) / Ok(None) = cancelled / Err(Unavailable).
@@ -207,7 +208,7 @@ fn run_helper(req: &Request) -> Result<Option<Zeroizing<Vec<u8>>>, DialogError> 
     let mut json = Zeroizing::new(serde_json::to_vec(&build_dialog_data(req)).map_err(|e| DialogError::Other(e.to_string()))?);
     let debug = std::env::var_os("ROOTWHY_DEBUG").is_some();
     let mut cmd = Command::new(helper);
-    cmd.env_clear().envs(safe_environ(std::env::vars())).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(if debug {
+    cmd.env_clear().envs(safe_environ(env_vars())).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(if debug {
         Stdio::inherit()
     } else {
         Stdio::null()
@@ -282,7 +283,7 @@ pub fn fallback_dialog(req: &Request) -> Result<Option<Zeroizing<Vec<u8>>>, Dial
     } else {
         return Err(DialogError::Other(tr("rootwhy: no dialog available (GTK 4, kdialog or zenity)")));
     };
-    run_fallback(&cmd, std::env::vars())
+    run_fallback(&cmd, env_vars())
 }
 
 /// The kdialog / zenity process: cleared environment plus `safe_environ(vars)`, so a user's GTK_MODULES,
@@ -331,6 +332,7 @@ mod tests {
     fn safe_environ_drops_dangerous_variables() {
         let vars = [
             ("PYTHONPATH", "/evil"),
+            ("FOO", "x"),
             ("GIO_EXTRA_MODULES", "/evil"),
             ("GTK_PATH", "/evil"),
             ("LD_PRELOAD", "/evil.so"),
@@ -342,11 +344,23 @@ mod tests {
         ]
         .map(|(k, v)| (k.to_string(), v.to_string()));
         let out: std::collections::HashMap<_, _> = safe_environ(vars).into_iter().collect();
-        for k in ["PYTHONPATH", "GIO_EXTRA_MODULES", "GTK_PATH", "LD_PRELOAD", "QT_PLUGIN_PATH"] {
+        for k in ["PYTHONPATH", "FOO", "GIO_EXTRA_MODULES", "GTK_PATH", "LD_PRELOAD", "QT_PLUGIN_PATH"] {
             assert!(!out.contains_key(k), "{k}");
         }
         assert_eq!((out["LANG"].as_str(), out["ROOTWHY_REASON"].as_str(), out["LC_TIME"].as_str()), ("pl_PL.UTF-8", "x", "C"));
         assert_eq!(out["PATH"], SECURE_PATH);
+    }
+
+    #[test]
+    fn safe_environ_takes_the_home_from_the_user_database() {
+        let vars = [("HOME", "/tmp/planted"), ("USER", "someone"), ("LOGNAME", "someone"), ("LANG", "pl_PL.UTF-8")]
+            .map(|(k, v)| (k.to_string(), v.to_string()));
+        let out = safe_environ(vars);
+        assert!(!out.iter().any(|(_, v)| v.contains("planted") || v == "someone"), "{out:?}");
+        let (name, home) = pw_name_and_dir(unsafe { libc::getuid() }).unwrap();
+        for pair in [("HOME", home.as_str()), ("USER", name.as_str()), ("LOGNAME", name.as_str()), ("LANG", "pl_PL.UTF-8")] {
+            assert_eq!(out.iter().filter(|(k, v)| (k.as_str(), v.as_str()) == pair).count(), 1, "{pair:?}");
+        }
     }
 
     #[test]
@@ -385,14 +399,6 @@ mod tests {
     fn fallback_text_shows_the_command_unchanged() {
         assert_eq!(zenity_text(r"a_b\074<x>&"), r"a__b\\074<x>&");
         assert_eq!(kdialog_text(r"a_b\n<x>&"), "a_b&#92;n&lt;x&gt;&amp;");
-    }
-
-    #[test]
-    fn unsafe_env_keys_lists_only_dangerous() {
-        let keys = ["GTK_MODULES", "LD_PRELOAD", "DISPLAY", "LC_ALL", "ROOTWHY_REASON", "PATH", "HOME", "FOO"].map(String::from);
-        let mut bad = unsafe_env_keys(keys);
-        bad.sort();
-        assert_eq!(bad, ["FOO", "GTK_MODULES", "LD_PRELOAD", "PATH"]);
     }
 
     #[test]

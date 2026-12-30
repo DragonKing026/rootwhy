@@ -49,6 +49,23 @@ fn no_command_and_no_display() {
 }
 
 #[test]
+fn environment_that_is_not_utf8() {
+    // a variable that is not UTF-8 must not end in a panic; the display does not exist, so no dialog opens
+    use std::os::unix::ffi::OsStrExt;
+    let bad = std::ffi::OsStr::from_bytes(b"\xff");
+    let o = rootwhy()
+        .env("DISPLAY", ":no-such-display")
+        .env_remove("WAYLAND_DISPLAY")
+        .env("ROOTWHY_TEST_BAD", bad)
+        .env("LC_TEST_BAD", bad)
+        .args(["--preview", "--screenshot", "/nonexistent/x.png", "-r", "a valid reason here", "true"])
+        .output()
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&o.stderr).contains("panicked"), "{o:?}");
+    assert_eq!(code(&o), 1);
+}
+
+#[test]
 fn polish_messages() {
     let o = rootwhy().env("ROOTWHY_LANG", "pl").arg("true").output().unwrap();
     assert!(String::from_utf8_lossy(&o.stderr).contains("powód (-r) jest wymagany, 10–300 znaków"));

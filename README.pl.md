@@ -55,7 +55,8 @@ Kod wyjścia: kod polecenia, `130` po anulowaniu, `2` przy złym użyciu. Po bł
 Repozytorium jest też wtyczką Claude Code: **skill**, który mówi agentowi, kiedy i jak używać rootwhy, oraz **hook**,
 który zatrzymuje `sudo`, `sudoedit`, `pkexec`, `doas`, `run0` i `su` wywołane wprost i odsyła do rootwhy - także
 wewnątrz `$(…)`, `bash -lc "…"`, `eval` albo heredoca podanego powłoce. Polecenie, którego nie umie rozebrać, jest
-zatrzymywane, gdy zawiera jedną z tych nazw. Hookiem jest sam program: uruchamia `rootwhy hook`.
+zatrzymywane, gdy zawiera jedną z tych nazw; nazwy tylko szukane lub wypisywane (`find -name sudo`,
+`xargs grep sudo`) nie są. Hookiem jest sam program: uruchamia `rootwhy hook`.
 
 ```text
 /plugin marketplace add DragonKing026/rootwhy
@@ -81,10 +82,12 @@ wprost. Uprzedź użytkownika, że pojawi się okienko z hasłem. Kod 130 = anul
   proszącego: wywołanie `sudo` wprost z rootwhy jako programem pytającym i niewinnym opisem i tak pokaże prawdziwe
   polecenie. Nazwa polecenia jest zamieniana na ścieżkę bezwzględną, zanim dostanie ją sudo. Nic nie jest skracane;
   argumenty są w cudzysłowach jak w powłoce, a znaki niewidoczne i sterujące kierunkiem tekstu są pokazane jako
-  np. `$'\u202e'`.
+  np. `$'\u202e'`. `'~/x'` w cudzysłowie to plik dosłownie w katalogu `~`, nie Twój katalog domowy: nic go już nie
+  rozwija.
 - **Czysty proces okienka.** Okienko to osobny program (`rootwhy-gtk`, szukany tylko obok samego `rootwhy`)
   z wyczyszczonym środowiskiem, które zachowuje tylko zmienne ekranu, sesji i języka: `GIO_EXTRA_MODULES`, `GTK_*`,
-  `QT_PLUGIN_PATH`, `LD_*` itp. nie wczytają obcego kodu do procesu z hasłem. Gdy
+  `QT_PLUGIN_PATH`, `LD_*` itp. nie wczytają obcego kodu do procesu z hasłem. Katalog domowy i nazwa użytkownika
+  pochodzą z systemowej bazy użytkowników, nie ze środowiska. Gdy
   czeka na hasło, jest zamknięty dla innych Twoich programów (`/proc/PID/mem`, `/proc/PID/fd`) i nigdy nie zapisuje
   zrzutu pamięci; `zenity` i `kdialog` nie mają tej ochrony.
 - **Nic nie działa przed zgodą.** Opisy pochodzą tylko z `man` (nie uruchamia polecenia — `--help` nigdy nie jest

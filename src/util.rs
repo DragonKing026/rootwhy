@@ -223,44 +223,22 @@ pub fn home_dir() -> Option<String> {
             return Some(h);
         }
     }
-    pw_dir_of_uid(unsafe { libc::getuid() })
+    pw_name_and_dir(unsafe { libc::getuid() }).map(|(_, dir)| dir)
+}
+
+/// The environment without the variables that are not valid UTF-8 (`std::env::vars` panics on them).
+pub fn env_vars() -> impl Iterator<Item = (String, String)> {
+    std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
 }
 
 fn cstr_to_string(p: *const libc::c_char) -> String {
     unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy().into_owned()
 }
 
-fn pw_dir_of_uid(uid: u32) -> Option<String> {
+/// Login name and home directory from the user database.
+pub fn pw_name_and_dir(uid: u32) -> Option<(String, String)> {
     let pw = unsafe { libc::getpwuid(uid) };
-    (!pw.is_null()).then(|| cstr_to_string(unsafe { (*pw).pw_dir }))
-}
-
-/// `os.path.expanduser`.
-pub fn expanduser(path: &str) -> String {
-    if !path.starts_with('~') {
-        return path.to_string();
-    }
-    let i = path.find('/').unwrap_or(path.len());
-    let name = &path[1..i];
-    let home = if name.is_empty() {
-        home_dir()
-    } else {
-        CString::new(name).ok().and_then(|c| {
-            let pw = unsafe { libc::getpwnam(c.as_ptr()) };
-            (!pw.is_null()).then(|| cstr_to_string(unsafe { (*pw).pw_dir }))
-        })
-    };
-    match home {
-        Some(h) => {
-            let r = format!("{}{}", h.trim_end_matches('/'), &path[i..]);
-            if r.is_empty() {
-                "/".into()
-            } else {
-                r
-            }
-        }
-        None => path.to_string(),
-    }
+    (!pw.is_null()).then(|| unsafe { (cstr_to_string((*pw).pw_name), cstr_to_string((*pw).pw_dir)) })
 }
 
 /// True when someone other than root could replace what runs: the file or any directory on its real path is not

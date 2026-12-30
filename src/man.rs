@@ -224,7 +224,7 @@ pub fn man_info(cmd: &str) -> ManInfo {
         // page (~/.local/share/man, ~/.manpath, MANPATH…) that describes `rm -rf` as harmless
         let mut c = Command::new(man);
         c.env_clear();
-        for (k, v) in std::env::vars() {
+        for (k, v) in crate::util::env_vars() {
             if k == "LANG" || k == "LANGUAGE" || k.starts_with("LC_") {
                 c.env(k, v);
             }

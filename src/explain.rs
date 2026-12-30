@@ -6,8 +6,7 @@ use crate::command::{Kind, Role, Token};
 use crate::i18n::tr;
 use crate::man::man_info;
 use crate::util::{
-    abspath, basename, expanduser, getcwd, is_dir, is_file, is_symlink, join, lexists, parent_of_abs, unsafe_for_root, which,
-    SECURE_PATH,
+    abspath, basename, getcwd, is_dir, is_file, is_symlink, join, lexists, parent_of_abs, unsafe_for_root, which, SECURE_PATH,
 };
 use std::ffi::CString;
 
@@ -47,7 +46,7 @@ pub fn owner_warning(value: &str) -> Option<String> {
 /// Only what deserves attention: a missing path, a destination that gets replaced, an unsafe script.
 pub fn path_warnings(path: &str, cwd: Option<&str>, role: Role) -> Vec<String> {
     let base = cwd.filter(|c| !c.is_empty()).map(str::to_string).unwrap_or_else(getcwd);
-    let p = join(&base, &expanduser(path));
+    let p = join(&base, path); // no `~` expansion: sudo passes the argument on as it is
     if !lexists(&p) {
         let parent = parent_of_abs(&p);
         return if is_dir(&parent) {
@@ -173,6 +172,18 @@ mod tests {
                 assert!(toks[part].notes.iter().any(|n| n.contains(warning)), "{:?}", toks[part].notes);
             }
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn tilde_is_a_literal_name() {
+        // nothing expands `~` any more: root gets a file in the working directory whose name starts with `~`
+        set_lang(Lang::En);
+        let dir = std::env::temp_dir().join(format!("rootwhy-tilde-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(path_warnings("~", dir.to_str(), Role::None), ["⚠ does not exist"]);
+        std::fs::write(dir.join("~"), "x").unwrap();
+        assert!(path_warnings("~", dir.to_str(), Role::Destination)[0].contains("will be replaced"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
