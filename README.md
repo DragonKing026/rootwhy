@@ -55,7 +55,8 @@ Exit code: the command's own, `130` when cancelled, `2` for usage errors. A wron
 The repository is also a Claude Code plugin: a **skill** that tells the agent when and how to use rootwhy, and a
 **hook** that stops `sudo`, `sudoedit`, `pkexec`, `doas`, `run0` and `su` called directly and points to rootwhy
 instead — also inside `$(…)`, `bash -lc "…"`, `eval` or a heredoc fed to a shell. A command it cannot parse is stopped
-when it mentions one of these names. The hook is the program itself: it runs `rootwhy hook`.
+when it mentions one of these names; names that are only searched for or printed (`find -name sudo`,
+`xargs grep sudo`) are not. The hook is the program itself: it runs `rootwhy hook`.
 
 ```text
 /plugin marketplace add DragonKing026/rootwhy
@@ -83,10 +84,12 @@ without asking.
   not from anything the requester passes in: calling `sudo` directly with rootwhy as askpass and a harmless-looking
   description still shows the real command. The command name is resolved to an absolute path before sudo gets it.
   Nothing is shortened; arguments are shell-quoted, and invisible or bidirectional-control characters are shown as
-  escapes such as `$'\u202e'`.
+  escapes such as `$'\u202e'`. A quoted `'~/x'` is a path in a directory literally named `~`, not your home directory: nothing expands
+  it any more.
 - **Clean dialog process.** The dialog runs as a separate program (`rootwhy-gtk`, found only next to `rootwhy` itself)
   with a cleared environment that keeps only display, session and language variables: `GIO_EXTRA_MODULES`, `GTK_*`,
-  `QT_PLUGIN_PATH`, `LD_*` and the like cannot load foreign code into the process that holds your password. While it
+  `QT_PLUGIN_PATH`, `LD_*` and the like cannot load foreign code into the process that holds your password. The home
+  directory and user name come from the system's user database, not from the environment. While it
   waits for the password, that process is closed to your other programs (`/proc/PID/mem`, `/proc/PID/fd`) and never
   writes a core dump; `zenity` and `kdialog` do not have this protection.
 - **Nothing runs before you agree.** Descriptions come only from `man` / its parsed page (which never executes the
@@ -126,7 +129,7 @@ bash install.sh
 
 | Step | What it does | Skip with |
 | --- | --- | --- |
-| 1. Programs | downloads `rootwhy` and `rootwhy-gtk` for your CPU from release `v3.0.2`, checks both against `SHA256SUMS`, puts them side by side in `~/.local/bin` | — (`--dir DIR`, `--version vX.Y.Z`) |
+| 1. Programs | downloads `rootwhy` and `rootwhy-gtk` for your CPU from release `v3.0.3`, checks both against `SHA256SUMS`, puts them side by side in `~/.local/bin` | — (`--dir DIR`, `--version vX.Y.Z`) |
 | 2. GTK | checks that `rootwhy-gtk` finds GTK 4; if not, prints the package to install for `dnf`, `apt`, `pacman` or `zypper` (nothing is installed as root) and says the dialog uses `zenity` / `kdialog` until then | `--no-gtk` (also skips `rootwhy-gtk`) |
 | 3. Plugin | when `claude` is installed: adds the marketplace and installs `rootwhy@rootwhy` for your user (skill + hook) | `--no-plugin` |
 
@@ -140,7 +143,7 @@ directory**: `rootwhy` looks for `rootwhy-gtk` only next to itself.
 
 ```bash
 ARCH=$(uname -m)    # x86_64 or aarch64
-BASE=https://github.com/DragonKing026/rootwhy/releases/download/v3.0.2
+BASE=https://github.com/DragonKing026/rootwhy/releases/download/v3.0.3
 cd "$(mktemp -d)"
 curl -fsSLO "$BASE/rootwhy-linux-$ARCH" -O "$BASE/rootwhy-gtk-linux-$ARCH" -O "$BASE/SHA256SUMS"
 sha256sum -c --ignore-missing SHA256SUMS

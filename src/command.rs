@@ -33,8 +33,8 @@ fn builtin_value_options() -> &'static HashMap<&'static str, HashSet<&'static st
     M.get_or_init(|| {
         let mut m: HashMap<&str, HashSet<&str>> = HashMap::new();
         let set = |v: &[&'static str]| v.iter().copied().collect::<HashSet<_>>();
-        m.insert("bash", set(&["-c"]));
-        m.insert("sh", set(&["-c"]));
+        m.insert("bash", set(&["-c", "-o", "-O", "--rcfile", "--init-file"]));
+        m.insert("sh", set(&["-c", "-o"]));
         for c in ["cp", "mv", "ln"] {
             m.insert(c, set(&["-t", "--target-directory"]));
         }
@@ -138,8 +138,9 @@ fn is_printable(c: char) -> bool {
     !(cf || co || nonchar)
 }
 
+/// `~` is not plain: a shell would expand it, while sudo passes it on as it is.
 fn is_plain_word(s: &str) -> bool {
-    !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "_@%+=:,./~-".contains(c))
+    !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c))
 }
 
 /// Quote like a shell would need, and make invisible/control characters visible ($'…' form).
@@ -382,6 +383,7 @@ mod tests {
     #[test]
     fn quote_spaces() {
         assert_eq!(shell_quote("Moje Projekty"), "'Moje Projekty'");
+        assert_eq!(shell_quote("~/x"), "'~/x'"); // the literal name, not the home directory
     }
 
     #[test]
@@ -424,6 +426,17 @@ mod tests {
         let t = tokenize(&install(), None);
         let n = t.len();
         assert_eq!((t[n - 2].role, t[n - 1].role), (Role::None, Role::Destination));
+    }
+
+    #[test]
+    fn role_script_after_shell_options_with_values() {
+        for argv in
+            [&["bash", "-o", "pipefail", "x.sh"][..], &["bash", "-eO", "extglob", "x.sh"], &["sh", "-euo", "nounset", "x.sh"]]
+        {
+            let t = tokenize(&v(argv), None);
+            let scripts: Vec<&str> = t.iter().filter(|x| x.role == Role::Script).map(|x| x.arg.as_str()).collect();
+            assert_eq!(scripts, ["x.sh"], "{argv:?}");
+        }
     }
 
     #[test]

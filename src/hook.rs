@@ -34,11 +34,15 @@ const LAUNCHERS: [&str; 18] = [
 ];
 /// Launchers that hand an argument to `sh -c`.
 const STRING_LAUNCHERS: [&str; 4] = ["watch", "script", "flock", "parallel"];
+/// Programs that only read or print their arguments: after `xargs grep` or `timeout 5 rg` a name is just a word.
+const READERS: [&str; 12] = ["grep", "egrep", "fgrep", "zgrep", "rg", "echo", "printf", "ls", "cat", "man", "which", "wc"];
 const SHELLS: [&str; 8] = ["bash", "sh", "zsh", "dash", "ksh", "mksh", "ash", "fish"];
 /// `bash -c "bash -c …"` is followed this deep; anything deeper that mentions a blocked name is blocked.
 const MAX_DEPTH: usize = 3;
 /// Stands for the output of a command substitution inside a word.
 const SUBSTITUTED: char = '\u{e000}';
+/// Stands for the command in front of the elements of an array assignment (no program has a space as its name).
+const ARRAY: &str = " ";
 
 /// An assignment such as FOO=1, FOO+=1 or FOO[0]=1 in front of a command.
 fn is_assignment(w: &str) -> bool {
@@ -399,7 +403,12 @@ fn parse(text: &str, outer: Frame) -> Result<Parsed, ParseError> {
             }
             ';' | '&' | '|' => list.end_segment(&mut out),
             '(' => {
+                let array = list.started && list.word.ends_with('=') && is_assignment(&list.word);
                 list.end_segment(&mut out);
+                if array {
+                    // `x=(a b)`: the elements are data, not a command
+                    list.segment.words.push(ARRAY.to_string());
+                }
                 list.parens += 1;
                 if next == Some('(') && list.arithmetic.is_none() {
                     list.arithmetic = Some(list.parens + 1);
@@ -484,6 +493,16 @@ fn all_mentions(text: &str) -> BTreeSet<String> {
 fn skip_prefixes(words: &[String]) -> (usize, Option<&str>) {
     let mut i = 0;
     while let Some(w) = words.get(i) {
+        // `function NAME {` and `coproc NAME {`: the body follows
+        let braced = words.get(i + 2).is_some_and(|b| PREFIXES.contains(&b.as_str()));
+        if w == "function" || (w == "coproc" && braced) {
+            i += 2;
+            continue;
+        }
+        if i > 0 && w == "--" && basename(&words[i - 1]) == "nohup" {
+            i += 1;
+            continue;
+        }
         if is_assignment(w) || PREFIXES.contains(&basename(w)) || (!w.is_empty() && w.chars().all(|c| c == SUBSTITUTED)) {
             i += 1;
             continue;
@@ -530,7 +549,27 @@ fn shell_string(words: &[String]) -> Option<&str> {
     None
 }
 
+/// The commands that `find` runs: the words after -exec, -execdir, -ok and -okdir, up to `;` or `{} +`.
+fn check_find(words: &[String], depth: usize, found: &mut BTreeSet<String>) {
+    let mut i = 1;
+    while i < words.len() {
+        i += 1;
+        if !matches!(words[i - 1].as_str(), "-exec" | "-execdir" | "-ok" | "-okdir") {
+            continue;
+        }
+        let start = i;
+        while i < words.len() && words[i] != ";" && !(words[i] == "+" && words[i - 1] == "{}") {
+            i += 1;
+        }
+        check_segment(&Segment { words: words[start..i].to_vec(), ..Default::default() }, depth + 1, found);
+    }
+}
+
 fn check_segment(segment: &Segment, depth: usize, found: &mut BTreeSet<String>) {
+    if depth > MAX_DEPTH {
+        found.extend(all_mentions(&segment.words.join(" ")));
+        return;
+    }
     let (start, split_string) = skip_prefixes(&segment.words);
     if let Some(s) = split_string {
         found.extend(blocked_words(s, depth + 1));
@@ -540,7 +579,17 @@ fn check_segment(segment: &Segment, depth: usize, found: &mut BTreeSet<String>) 
     let mut shell = SHELLS.contains(&name).then_some(words);
     if BLOCKED.contains(&name) {
         found.insert(name.to_string());
+    } else if name == "find" {
+        return check_find(words, depth, found);
     } else if LAUNCHERS.contains(&name) {
+        // what the launcher starts ends the search when its own arguments are not commands (not for the launchers that
+        // hand everything to `sh -c`: an operator may follow)
+        let ends = |w: &String| basename(w) == "find" || READERS.contains(&basename(w));
+        let end = words.iter().position(|w| ends(w) && !STRING_LAUNCHERS.contains(&name)).unwrap_or(words.len());
+        if words.get(end).is_some_and(|w| basename(w) == "find") {
+            check_find(&words[end..], depth, found);
+        }
+        let words = &words[..end];
         for w in &words[1..] {
             if BLOCKED.contains(&basename(w)) {
                 found.insert(basename(w).to_string());
@@ -801,6 +850,21 @@ mod tests {
             "sudo\tid",
             "bash -euo pipefail -c \"sudo id\"",
             "$'\\x73udo' id",
+            "function f { sudo id; }",
+            "function f() { sudo id; }",
+            "function f\n{\nsudo id\n}",
+            "coproc X { sudo id; }",
+            "nohup -- sudo id",
+            "x=(1 2) sudo id",
+            "x=($(sudo id))",
+            "find . -name x -exec sudo rm {} +",
+            "find . -exec grep x {} + -exec sudo rm {} \\;",
+            "find . -exec sh -c 'sudo rm {}' \\;",
+            "find . -exec find . -exec env A=1 sudo id \\;",
+            "timeout 5 find . -exec sudo id \\;",
+            "xargs -n1 sudo grep x",
+            "parallel sudo ::: id",
+            "parallel echo {} '|' sudo tee x ::: a",
         ] {
             assert_eq!(run_cmd(cmd), 2, "{cmd}");
         }
@@ -854,6 +918,14 @@ mod tests {
             "cat a.txt 2>&1 | grep su",
             "chmod +x sudo; ls su",
             "bash <<'EOF'\necho hi\nEOF",
+            "find . -name sudo",
+            "find / -name su -type f -exec ls -l {} +",
+            "find . -name '*.sh' -exec grep -l sudo {} +",
+            "find . -type f | xargs grep -l sudo",
+            "timeout 5 grep -rn sudo .",
+            "timeout 5 find / -name sudo",
+            "names=(sudo su doas); echo ${names[0]}",
+            "function f { echo sudo; }",
         ] {
             assert_eq!(run_cmd(cmd), 0, "{cmd}");
         }
@@ -862,9 +934,17 @@ mod tests {
     #[test]
     fn hostile_input_is_fast_and_does_not_overflow() {
         let start = std::time::Instant::now();
-        for (unit, n) in
-            [("! ", 100_000), ("$(", 100_000), ("\"$(", 100_000), ("(", 100_000), ("cat <<E ", 50_000), ("eval ", 50_000)]
-        {
+        for (unit, n) in [
+            ("! ", 100_000),
+            ("$(", 100_000),
+            ("\"$(", 100_000),
+            ("(", 100_000),
+            ("cat <<E ", 50_000),
+            ("eval ", 50_000),
+            ("find -exec ", 50_000),
+            ("function f { ", 50_000),
+            ("x=(", 50_000),
+        ] {
             assert_eq!(run_cmd(&format!("{}\nsudo x", unit.repeat(n))), 2, "{unit}");
         }
         assert!(start.elapsed().as_secs() < 20);
